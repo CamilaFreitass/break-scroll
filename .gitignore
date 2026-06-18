@@ -1,0 +1,34 @@
+*.iml
+.gradle
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+
+# Build outputs gerados pelo Kotlin embutido do AGP
+.kotlin/
+
+# Apks/bundles e artefatos de build
+*.apk
+*.aab
+*.ap_
+*.dex
+/app/release/
+
+# Logs e profiling
+*.log
+*.hprof
+
+# Assinatura de release (nunca deve ir pro repositório)
+*.jks
+*.keystore
+key.properties

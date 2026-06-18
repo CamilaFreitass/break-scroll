@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">Break Scroll</string>
+
+    <string name="accessibility_service_description">Detecta troca de reel dentro do Instagram para contar quantas vezes você rola para o próximo reel.</string>
+
+    <string name="notification_channel_name">Contagem de Reels</string>
+    <string name="notification_title">Break Scroll</string>
+    <string name="notification_text">Reels — Sessão: %1$d · Hoje: %2$d</string>
+
+    <string name="status_service_enabled">Serviço ativo ✓</string>
+    <string name="status_service_disabled">Serviço de acessibilidade desativado</string>
+    <string name="button_open_accessibility_settings">Ativar serviço de acessibilidade</string>
+
+    <string name="label_today_count">Hoje: %1$d reels</string>
+    <string name="label_session_count">Sessão atual: %1$d reels</string>
+    <string name="label_history_title">Histórico (últimos 14 dias)</string>
+    <string name="label_history_row">%1$s — %2$d reels</string>
+</resources>
