@@ -15,4 +15,10 @@
     <string name="label_session_count">Sessão atual: %1$d reels</string>
     <string name="label_history_title">Histórico (últimos 14 dias)</string>
     <string name="label_history_row">%1$s — %2$d reels</string>
+
+    <string name="label_max_limit_title">Limite de reels por sessão</string>
+    <string name="hint_max_limit">Ex: 20 (0 = sem limite)</string>
+    <string name="button_save_limit">Salvar limite</string>
+    <string name="label_current_limit">Limite atual: %1$d reels por sessão</string>
+    <string name="label_current_limit_disabled">Sem limite definido</string>
 </resources>

@@ -52,8 +52,16 @@ class ScrollCountStore(context: Context) {
         }
     }
 
+    /** Limite máximo de reels por sessão. 0 significa "sem limite". */
+    fun getMaxLimit(): Int = prefs.getInt(KEY_MAX_LIMIT, 0)
+
+    fun setMaxLimit(limit: Int) {
+        prefs.edit().putInt(KEY_MAX_LIMIT, limit).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "scroll_count_store"
         private const val KEY_HISTORY = "daily_history"
+        private const val KEY_MAX_LIMIT = "max_limit_per_session"
     }
 }

@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.enableEdgeToEdge
@@ -31,6 +32,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var sessionCountText: TextView
     private lateinit var todayCountText: TextView
     private lateinit var historyContainer: LinearLayout
+    private lateinit var currentLimitText: TextView
+    private lateinit var maxLimitInput: EditText
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* sem ação extra */ }
@@ -60,9 +63,18 @@ class MainActivity : AppCompatActivity() {
         sessionCountText = findViewById(R.id.sessionCountText)
         todayCountText = findViewById(R.id.todayCountText)
         historyContainer = findViewById(R.id.historyContainer)
+        currentLimitText = findViewById(R.id.currentLimitText)
+        maxLimitInput = findViewById(R.id.maxLimitInput)
 
         findViewById<Button>(R.id.enableButton).setOnClickListener {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+
+        findViewById<Button>(R.id.saveLimitButton).setOnClickListener {
+            val limit = maxLimitInput.text.toString().toIntOrNull() ?: 0
+            store.setMaxLimit(limit)
+            maxLimitInput.text.clear()
+            renderCurrentLimit()
         }
 
         requestNotificationPermissionIfNeeded()
@@ -85,6 +97,16 @@ class MainActivity : AppCompatActivity() {
         todayCountText.text = getString(R.string.label_today_count, store.getTodayCount())
         sessionCountText.text = getString(R.string.label_session_count, ScrollSessionState.sessionCount)
         renderHistory()
+        renderCurrentLimit()
+    }
+
+    private fun renderCurrentLimit() {
+        val limit = store.getMaxLimit()
+        currentLimitText.text = if (limit > 0) {
+            getString(R.string.label_current_limit, limit)
+        } else {
+            getString(R.string.label_current_limit_disabled)
+        }
     }
 
     private fun refreshStatus() {

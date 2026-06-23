@@ -6,7 +6,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -31,31 +30,53 @@ class InstagramScrollAccessibilityService : AccessibilityService() {
 
     private val store by lazy { ScrollCountStore(applicationContext) }
     private val handler = Handler(Looper.getMainLooper())
-    private val debounceRunnable = Runnable { evaluateContentChange() }
+    private val debounceRunnable = Runnable {
+        checkScheduled = false
+        evaluateContentChange()
+    }
+    private val exitRunnable = Runnable { confirmInstagramLeft() }
 
     private var lastFingerprint: String? = null
+    private var pendingFingerprint: String? = null
+    private var pendingHits = 0
     private var wasInReels = false
+    private var checkScheduled = false
+
+    private fun resetFingerprintState() {
+        lastFingerprint = null
+        pendingFingerprint = null
+        pendingHits = 0
+    }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         val eventPackage = event.packageName?.toString()
 
         if (eventPackage != Constants.INSTAGRAM_PACKAGE) {
-            if (ScrollSessionState.instagramForeground) {
-                ScrollSessionState.instagramForeground = false
-                ScrollSessionState.sessionCount = 0
-                lastFingerprint = null
-                wasInReels = false
-                handler.removeCallbacks(debounceRunnable)
-                cancelNotification()
-                broadcastUpdate()
+            // Só uma troca real de janela em foco (TYPE_WINDOW_STATE_CHANGED) indica
+            // que o usuário saiu do Instagram. Outros tipos de evento de pacotes
+            // diferentes (ex: com.android.systemui atualizando relógio/ícones da
+            // barra de status) acontecem o tempo todo em segundo plano, sem o
+            // Instagram ter saído do primeiro plano — tratá-los como "saída" zerava
+            // a sessão à toa a cada poucos segundos. Além disso, fechar a bandeja de
+            // notificações ou o painel de configurações rápidas passa brevemente pelo
+            // launcher antes do Instagram recuperar o foco — por isso a saída só é
+            // confirmada depois de um pequeno delay, cancelado se o Instagram voltar.
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+                ScrollSessionState.instagramForeground &&
+                eventPackage != Constants.SYSTEM_UI_PACKAGE
+            ) {
+                handler.removeCallbacks(exitRunnable)
+                handler.postDelayed(exitRunnable, Constants.EXIT_DEBOUNCE_MS)
             }
             return
         }
 
+        handler.removeCallbacks(exitRunnable)
+
         if (!ScrollSessionState.instagramForeground) {
             ScrollSessionState.instagramForeground = true
             ScrollSessionState.sessionCount = 0
-            lastFingerprint = null
+            resetFingerprintState()
             showNotification(store.getTodayCount(), ScrollSessionState.sessionCount)
             broadcastUpdate()
         }
@@ -73,11 +94,31 @@ class InstagramScrollAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         handler.removeCallbacks(debounceRunnable)
+        handler.removeCallbacks(exitRunnable)
         super.onDestroy()
     }
 
-    private fun scheduleDebouncedCheck() {
+    private fun confirmInstagramLeft() {
+        ScrollSessionState.instagramForeground = false
+        ScrollSessionState.sessionCount = 0
+        resetFingerprintState()
+        wasInReels = false
         handler.removeCallbacks(debounceRunnable)
+        checkScheduled = false
+        cancelNotification()
+        broadcastUpdate()
+    }
+
+    /**
+     * Em vez de "debounce" puro (que só dispara depois de um silêncio), usa
+     * "throttle": agenda no máximo uma verificação por janela de tempo. O
+     * Instagram emite TYPE_WINDOW_CONTENT_CHANGED quase continuamente durante
+     * o autoplay (a cada ~250-290ms, provavelmente a barra de progresso do
+     * vídeo), o que nunca dava um silêncio de 300ms para o debounce disparar.
+     */
+    private fun scheduleDebouncedCheck() {
+        if (checkScheduled) return
+        checkScheduled = true
         handler.postDelayed(debounceRunnable, Constants.DEBOUNCE_MS)
     }
 
@@ -88,12 +129,13 @@ class InstagramScrollAccessibilityService : AccessibilityService() {
             if (root.packageName?.toString() != Constants.INSTAGRAM_PACKAGE) return
 
             val snapshot = buildContentSnapshot(root)
+            Log.d(Constants.LOG_TAG, "avaliação: isReelsSection=${snapshot.isReelsSection} wasInReels=$wasInReels fp=${snapshot.fingerprint}")
 
             if (!snapshot.isReelsSection) {
                 if (wasInReels) {
                     Log.d(Constants.LOG_TAG, "saiu de Reels")
                     wasInReels = false
-                    lastFingerprint = null
+                    resetFingerprintState()
                 }
                 return
             }
@@ -103,21 +145,50 @@ class InstagramScrollAccessibilityService : AccessibilityService() {
                 wasInReels = true
                 // Baseline ao entrar em Reels: não conta o reel já visível na entrada.
                 lastFingerprint = snapshot.fingerprint
+                pendingFingerprint = null
+                pendingHits = 0
                 return
             }
 
-            val previous = lastFingerprint
-            if (previous == null) {
+            val confirmed = lastFingerprint
+            if (confirmed == null) {
                 lastFingerprint = snapshot.fingerprint
                 return
             }
-            if (snapshot.fingerprint != previous) {
+
+            if (snapshot.fingerprint == confirmed) {
+                // Voltou ao conteúdo confirmado: descarta qualquer candidato transitório
+                // (ex: sobreposição de reel antigo/novo durante a animação de swipe).
+                pendingFingerprint = null
+                pendingHits = 0
+                return
+            }
+
+            if (snapshot.fingerprint == pendingFingerprint) {
+                pendingHits++
+            } else {
+                pendingFingerprint = snapshot.fingerprint
+                pendingHits = 0
+            }
+
+            // Só conta como troca real quando o mesmo conteúdo novo aparece em duas
+            // leituras consecutivas (~300-450ms) — uma única ocorrência costuma ser
+            // um estado transitório da animação de transição entre reels.
+            if (pendingHits >= 1) {
                 lastFingerprint = snapshot.fingerprint
+                pendingFingerprint = null
+                pendingHits = 0
                 ScrollSessionState.sessionCount++
                 val today = store.recordPostChange()
                 showNotification(today, ScrollSessionState.sessionCount)
                 broadcastUpdate(today)
                 Log.d(Constants.LOG_TAG, "reel change #${ScrollSessionState.sessionCount}: ${snapshot.fingerprint}")
+
+                val limit = store.getMaxLimit()
+                if (limit > 0 && ScrollSessionState.sessionCount >= limit) {
+                    Log.d(Constants.LOG_TAG, "limite de $limit reels atingido, fechando Instagram")
+                    performGlobalAction(GLOBAL_ACTION_HOME)
+                }
             }
         } finally {
             root.recycle()
@@ -128,22 +199,22 @@ class InstagramScrollAccessibilityService : AccessibilityService() {
 
     /**
      * Percorre a árvore de acessibilidade uma única vez para: (1) montar um
-     * fingerprint do conteúdo visível a partir dos nós-folha de maior área
-     * (tipicamente a mídia do reel — nós com filhos são contêineres
-     * estruturais cujos bounds mudam por causa da barra de navegação
-     * recolhendo/expandindo, então são ignorados); e (2) detectar se a tela
-     * atual é a seção de Reels, procurando por resource-ids que contenham
-     * "clips" ou "reel" (nomes internos usados pelo Instagram).
+     * fingerprint do conteúdo visível e (2) detectar se a tela atual é a
+     * seção de Reels (resource-ids contendo "clips" ou "reel").
+     *
+     * O fingerprint é baseado no texto/contentDescription dos nós-folha
+     * (legenda, nome de usuário, música, contagem de curtidas etc.), não no
+     * tamanho/posição deles. Isso é necessário porque o player de vídeo do
+     * Reels usa sempre a mesma classe, resource-id e bounds independente de
+     * qual vídeo está tocando — a troca de conteúdo só aparece nos textos
+     * (legenda, @usuário, áudio), não na estrutura da árvore.
      */
     private fun buildContentSnapshot(root: AccessibilityNodeInfo): ContentSnapshot {
-        data class Candidate(val area: Long, val className: String, val bounds: String, val resId: String)
-
-        val candidates = mutableListOf<Candidate>()
+        val textSignals = mutableListOf<String>()
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var visited = 0
         var isReelsSection = false
-        val rect = Rect()
 
         while (queue.isNotEmpty() && visited < Constants.MAX_NODES_VISITED) {
             val node = queue.removeFirst()
@@ -156,23 +227,15 @@ class InstagramScrollAccessibilityService : AccessibilityService() {
                 isReelsSection = true
             }
 
-            val childCount = node.childCount
-            if (childCount == 0 && node.isVisibleToUser) {
-                node.getBoundsInScreen(rect)
-                val area = rect.width().toLong() * rect.height().toLong()
-                if (area > 0) {
-                    candidates.add(
-                        Candidate(
-                            area = area,
-                            className = node.className?.toString().orEmpty(),
-                            bounds = rect.toShortString(),
-                            resId = resId.orEmpty()
-                        )
-                    )
+            if (node.childCount == 0 && node.isVisibleToUser) {
+                val signal = node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
+                    ?: node.text?.toString()?.takeIf { it.isNotBlank() }
+                if (signal != null && !isVolatileSignal(signal)) {
+                    textSignals.add(signal)
                 }
             }
 
-            for (i in 0 until childCount) {
+            for (i in 0 until node.childCount) {
                 node.getChild(i)?.let { queue.add(it) }
             }
 
@@ -183,12 +246,20 @@ class InstagramScrollAccessibilityService : AccessibilityService() {
             queue.removeFirst().recycle()
         }
 
-        val fingerprint = candidates
-            .sortedByDescending { it.area }
-            .take(Constants.TOP_K_NODES)
-            .joinToString(separator = "|") { "${it.className}:${it.resId}:${it.bounds}" }
+        val fingerprint = textSignals.joinToString(separator = "|")
 
         return ContentSnapshot(fingerprint, isReelsSection)
+    }
+
+    /**
+     * Sinais como contagem de curtidas/comentários/reposts e "X curtiu esse reel"
+     * mudam em tempo real em vídeos populares, mesmo sem trocar de reel. Incluí-los
+     * no fingerprint faz o conteúdo nunca ficar estável, impedindo a confirmação de
+     * troca real (que exige a mesma leitura em duas verificações consecutivas).
+     */
+    private fun isVolatileSignal(signal: String): Boolean {
+        val lower = signal.lowercase()
+        return Constants.VOLATILE_SIGNAL_KEYWORDS.any { lower.contains(it) }
     }
 
     private fun ensureNotificationChannel() {
